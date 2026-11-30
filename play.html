@@ -12,6 +12,7 @@
     <div class="play-nav-buttons">
         <a href="#" class="nav-btn" id="allGamesLink">🎮 Все игры</a>
         <a href="#" class="nav-btn" id="gameDescLink">📖 Описание игры</a>
+        <button class="nav-btn" id="fsBtn" type="button">⛶ Во весь экран</button>
     </div>
     <div class="game-title-header" id="gameTitleSpan">Игра</div>
     <a href="#" class="back-link" id="backLink" style="visibility: hidden;">← Назад</a>
@@ -21,21 +22,12 @@
     <!-- ИГРА -->
     <div class="game-area">
         <iframe id="gameIframe" class="game-frame" src="about:blank" allowfullscreen></iframe>
-        <!-- Реклама (поверх игры) -->
-        <iframe id="adOverlay" src="ad.html"></iframe>
+        <!-- Реклама (поверх игры). Грузится только когда игра запросила рекламу -->
+        <iframe id="adOverlay" src="about:blank"></iframe>
+        <!-- Выход из полноэкранного режима -->
+        <button class="exit-fs-btn" id="exitFsBtn" type="button">✕ Выйти</button>
     </div>
-
-    <!-- БАННЕР СПРАВА (заполняется из script.js) -->
-    <div class="ad-sidebar">
-        <div class="ad-label">Реклама</div>
-        <div class="banner-content">
-            <div class="fake-ad">
-                🧨 <strong>Ваша реклама</strong><br>
-                <span style="font-size:11px;">Текст баннера 300x250</span><br>
-                <button onclick="alert('Клик по рекламе (демо)')">Узнать больше</button>
-            </div>
-        </div>
-    </div>
+    <!-- Сайдбар с рекламой создаётся из script.js ТОЛЬКО после загрузки баннера -->
 </div>
 
 <script>
@@ -45,6 +37,7 @@
     let isAdShowing = false;   // реклама сейчас на экране
     let adReady = false;       // ad.html сообщил о готовности
     let pendingAdStart = null; // старт, пришедший до готовности ad.html
+    let adIframeLoaded = false;// ad.html ещё не подгружен
 
     function sendToAd(payload) {
         adOverlay.contentWindow.postMessage(payload, '*');
@@ -89,9 +82,49 @@
                 clickUrl: window.__adClickUrl || ''
             };
 
+            // Подгружаем ad.html только когда он реально нужен
+            if (!adIframeLoaded) {
+                adOverlay.src = 'ad.html';
+                adIframeLoaded = true;
+            }
             adOverlay.style.display = 'block';
             if (adReady) sendToAd(payload);
             else pendingAdStart = payload;
+        }
+    });
+
+    // === Полноэкранный режим ===
+    const fsBtn = document.getElementById('fsBtn');
+    const exitFsBtn = document.getElementById('exitFsBtn');
+    const gameArea = document.querySelector('.game-area');
+
+    function toggleFullscreen() {
+        const realFs = document.fullscreenElement || document.webkitFullscreenElement;
+        const pseudoFs = document.body.classList.contains('pseudo-fullscreen');
+
+        if (realFs || pseudoFs) {
+            if (realFs) {
+                (document.exitFullscreen || document.webkitExitFullscreen || (() => {})).call(document);
+            } else {
+                document.body.classList.remove('pseudo-fullscreen');
+            }
+            return;
+        }
+        if (gameArea.requestFullscreen || gameArea.webkitRequestFullscreen) {
+            (gameArea.requestFullscreen || gameArea.webkitRequestFullscreen).call(gameArea);
+        } else {
+            // iOS: настоящий fullscreen для блоков не работает — прячем интерфейс
+            document.body.classList.add('pseudo-fullscreen');
+        }
+    }
+
+    if (fsBtn) fsBtn.addEventListener('click', toggleFullscreen);
+    if (exitFsBtn) exitFsBtn.addEventListener('click', toggleFullscreen);
+
+    // Кнопка «Выйти» появляется и когда пользователь свернул фулскрин системной кнопкой
+    document.addEventListener('fullscreenchange', () => {
+        if (!document.fullscreenElement && !document.body.classList.contains('pseudo-fullscreen')) {
+            exitFsBtn.style.display = '';
         }
     });
 </script>

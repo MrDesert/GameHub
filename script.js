@@ -40,6 +40,26 @@ function escapeHtml(str) {
         .replaceAll("'", '&#39;');
 }
 
+// ---------- Плавные картинки ----------
+
+// Предзагрузка с Promise: резолвится, когда картинка в кэше
+function preloadImageP(url) {
+    return new Promise((resolve) => {
+        if (!url || preloadedUrls.has(url)) return resolve();
+        preloadedUrls.add(url);
+        const img = new Image();
+        img.onload = img.onerror = () => resolve();
+        img.src = url;
+    });
+}
+
+// Событие load не всплывает — ловим в capture-фазе
+document.addEventListener('load', (e) => {
+    if (e.target.tagName === 'IMG' && e.target.classList.contains('fade-img')) {
+        e.target.classList.add('loaded');
+    }
+}, true);
+
 // ---------- Загрузка данных ----------
 
 // Загружает game.json одного проекта и приводит пути к абсолютным
@@ -88,6 +108,8 @@ async function loadGames() {
 
         // Определяем, на какой мы странице
         if (document.getElementById('gamesGrid')) {
+            // Ждём ВСЕ обложки — сетка появляется сразу с картинками, без «выскакивания»
+            await Promise.allSettled(gamesDB.map(g => preloadImageP(g.cover)));
             renderGames();
             checkGameIdInURL();
         } else if (document.getElementById('gameContent')) {
@@ -95,6 +117,7 @@ async function loadGames() {
         } else if (document.getElementById('gameIframe')) {
             initPlayPage();
         } else if (document.getElementById('developerGamesGrid')) {
+            await Promise.allSettled(gamesDB.map(g => preloadImageP(g.cover)));
             loadDeveloperGames();
         }
         preloadAssets();
@@ -149,15 +172,19 @@ function createGameCard(game) {
 
     const hasVideo = !!game.video;
 
+    // Обрезаем описание ДО экранирования, иначе можно задеть HTML-сущность
+    const rawDesc = game.shortDesc || '';
+    const shortDesc = rawDesc.slice(0, 80);
+
     card.innerHTML = `
         <div class="game-video-container" data-has-video="${hasVideo}">
-            <img class="game-cover" src="${game.cover}" alt="${escapeHtml(game.title)}" onerror="this.style.display='none'">
+            <img class="game-cover fade-img" src="${game.cover}" alt="${escapeHtml(game.title)}" onerror="this.style.display='none'">
             ${hasVideo ? `<video class="game-video" src="${game.video}" preload="auto" muted loop playsinline></video>` : ''}
         </div>
         <div class="game-info">
             <div class="game-title">${escapeHtml(game.title)}</div>
             <div>Разработчик: <span class="game-author" data-author="${escapeHtml(game.author)}">${escapeHtml(game.author)}</span></div>
-            <div class="game-desc">${escapeHtml(game.shortDesc).substring(0, 80)}${game.shortDesc.length > 80 ? '...' : ''}</div>
+            <div class="game-desc">${escapeHtml(shortDesc)}${rawDesc.length > 80 ? '...' : ''}</div>
             <div class="card-buttons">
                 <button class="btn btn-play" data-id="${game.id}" data-action="play">🎮 Играть</button>
                 <button class="btn" data-id="${game.id}" data-action="details">📖 Подробнее</button>
@@ -252,7 +279,6 @@ function loadDeveloperGames() {
         url: window.location.href
     });
 
-
     const developerGames = gamesDB.filter(game => game.author === developerName);
 
     if (developerGames.length === 0) {
@@ -299,7 +325,6 @@ function loadGameDetails() {
         url: HUB_BASE + `game.html?id=${encodeURIComponent(game.id)}`
     });
 
-
     // Медиа: видео трейлера + скриншоты
     const mediaItems = [];
     if (game.video) mediaItems.push({ type: 'video', url: game.video });
@@ -313,7 +338,7 @@ function loadGameDetails() {
                 <div class="full-gallery-main">
                     ${firstMedia.type === 'video' ?
                         `<video class="full-gallery-video" id="fullGalleryVideo" src="${firstMedia.url}" controls></video>` :
-                        `<img class="full-gallery-img" id="fullGalleryImg" src="${firstMedia.url}" alt="${escapeHtml(game.title)}">`
+                        `<img class="full-gallery-img fade-img" id="fullGalleryImg" src="${firstMedia.url}" alt="${escapeHtml(game.title)}">`
                     }
                     <button class="full-gallery-arrow prev" id="fullGalleryPrev">‹</button>
                     <button class="full-gallery-arrow next" id="fullGalleryNext">›</button>
@@ -324,7 +349,7 @@ function loadGameDetails() {
                         <div class="full-gallery-thumb-wrapper" data-index="${idx}">
                             ${item.type === 'video' ?
                                 `<div class="video-thumb">🎬 Видео</div>` :
-                                `<img src="${item.url}" class="full-gallery-thumb">`
+                                `<img src="${item.url}" class="full-gallery-thumb fade-img">`
                             }
                         </div>
                     `).join('')}
@@ -342,8 +367,8 @@ function loadGameDetails() {
     container.innerHTML = `
         <div class="game-header">
             <div>
-                ${game.logo ? `<img class="game-logo" src="${game.logo}" alt="${escapeHtml(game.title)} logo" onerror="this.style.display='none'">` : ''}
-                <img class="screenshot" src="${game.cover}" alt="${escapeHtml(game.title)}" onerror="this.style.display='none'">
+                ${game.logo ? `<img class="game-logo fade-img" src="${game.logo}" alt="${escapeHtml(game.title)} logo" onerror="this.style.display='none'">` : ''}
+                <img class="screenshot fade-img" src="${game.cover}" alt="${escapeHtml(game.title)}" onerror="this.style.display='none'">
             </div>
             <div class="title-box">
                 <div class="game-title">${escapeHtml(game.title)}</div>
@@ -363,7 +388,7 @@ function loadGameDetails() {
             <div class="other-games-grid" id="otherGamesGrid">
                 ${otherGames.map(other => `
                     <div class="other-game-card" data-id="${other.id}">
-                        ${other.logo ? `<img class="other-game-logo" src="${other.logo}" alt="${escapeHtml(other.title)}" onerror="this.style.display='none'">` : ''}
+                        ${other.logo ? `<img class="other-game-logo fade-img" src="${other.logo}" alt="${escapeHtml(other.title)}" onerror="this.style.display='none'">` : ''}
                         <div class="other-game-title">${escapeHtml(other.title)}</div>
                         <div class="other-game-author">${escapeHtml(other.author)}</div>
                     </div>
@@ -391,7 +416,6 @@ function loadGameDetails() {
     // Галерея
     if (mediaItems.length > 0) {
         let currentMediaIndex = 0;
-        const counter = document.getElementById('galleryCounter');
         const thumbs = container.querySelectorAll('.full-gallery-thumb-wrapper');
         const mainContainer = container.querySelector('.full-gallery-main');
 
@@ -399,7 +423,7 @@ function loadGameDetails() {
             const media = mediaItems[currentMediaIndex];
             const inner = media.type === 'video'
                 ? `<video class="full-gallery-video" id="fullGalleryVideo" src="${media.url}" controls></video>`
-                : `<img class="full-gallery-img" id="fullGalleryImg" src="${media.url}" alt="${escapeHtml(game.title)}">`;
+                : `<img class="full-gallery-img fade-img" id="fullGalleryImg" src="${media.url}" alt="${escapeHtml(game.title)}">`;
 
             mainContainer.innerHTML = `
                 ${inner}
@@ -490,29 +514,38 @@ function initPlayPage() {
     preloadAssets();
 }
 
-// Кликабельный баннер справа: случайный проект со случайным баннером
+// Кликабельный баннер справа: случайный проект со случайным баннером.
+// Сайдбара в разметке НЕТ. Div создаётся только ПОСЛЕ загрузки картинки,
+// поэтому ничего «мелькнуть» не успевает. Нет баннера — нет сайдбара,
+// игра занимает всю ширину.
 function setupSidebarBanner() {
-    const sidebar = document.querySelector('.ad-sidebar');
-    if (!sidebar) return;
+    const layout = document.querySelector('.game-layout');
+    if (!layout) return;
 
     const projects = promoDB.filter(g => g.promo.banners.length > 0);
-    if (!projects.length) {
-        sidebar.style.display = 'none';
-        return;
-    }
-    sidebar.style.display = 'flex'; // на случай, если раньше её скрывали
-
+    if (!projects.length) return;
 
     const game = pickRandom(projects);
     const banner = pickRandom(game.promo.banners);
     const clickUrl = HUB_BASE + `game.html?id=${encodeURIComponent(game.id)}`;
 
-    sidebar.innerHTML = `
-        <a class="promo-banner" href="${clickUrl}" target="_blank" rel="noopener">
-            <img src="${banner}" alt="Реклама: ${escapeHtml(game.title)}">
-        </a>
-        <div class="ad-label">Реклама</div>
-    `;
+    const probe = new Image();
+    probe.onload = () => {
+        // Картинка готова (из кэша preloadAssets) — только теперь создаём сайдбар
+        const currentLayout = document.querySelector('.game-layout');
+        if (!currentLayout || document.querySelector('.ad-sidebar')) return;
+
+        const sidebar = document.createElement('div');
+        sidebar.className = 'ad-sidebar';
+        sidebar.innerHTML = `
+            <a class="promo-banner" href="${clickUrl}" target="_blank" rel="noopener">
+                <img src="${banner}" alt="Реклама: ${escapeHtml(game.title)}">
+            </a>
+            <div class="ad-label">Реклама</div>
+        `;
+        currentLayout.appendChild(sidebar);
+    };
+    probe.src = banner;
 }
 
 // Ролик для rewarded-рекламы: случайный проект со случайным видео
