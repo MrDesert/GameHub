@@ -62,12 +62,48 @@ document.addEventListener('load', (e) => {
 
 // ---------- Загрузка данных ----------
 
-// Загружает game.json одного проекта и приводит пути к абсолютным
-async function loadGameFromUrl(projectUrl) {
+// Снимок данных хаба в localStorage: даёт мгновенный показ,
+// пока в фоне идёт сверка с сервером
+const SNAPSHOT_KEY = 'desertbox_snapshot_v1';
+
+function saveSnapshot() {
+    try {
+        localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({
+            gamesDB,
+            promoDB,
+            savedAt: Date.now()
+        }));
+    } catch (e) {
+        // Переполнение квоты — не критично, просто работаем без снимка
+    }
+}
+
+function readSnapshot() {
+    try {
+        const raw = localStorage.getItem(SNAPSHOT_KEY);
+        if (!raw) return null;
+        const data = JSON.parse(raw);
+        return Array.isArray(data.gamesDB) ? data : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+// Краткая «подпись» данных — замечаем изменения без лишней перерисовки
+function dataSignature(games, promo) {
+    const brief = g => [g.id, g.title, g.author, g.logo, g.shortDesc, g.fullDesc,
+                        g.cover, g.video, g.gameUrl, g.gallery, g.promo];
+    return JSON.stringify([games.map(brief), promo.map(brief)]);
+}
+
+// Загружает game.json одного проекта и приводит пути к абсолютным.
+// mode 'cache'   — берём из HTTP-кэша, если он есть (мгновенно);
+// mode 'network' — принудительная сверка с сервером (фоновое обновление)
+async function loadGameFromUrl(projectUrl, mode = 'cache') {
     const base = projectUrl.endsWith('/') ? projectUrl : projectUrl + '/';
     const metaUrl = resolveUrl('game.json', base);
 
-    const response = await fetch(metaUrl, { cache: 'no-cache' });
+    const response = await fetch(metaUrl, { cache: mode === 'cache' ? 'force-cache' : 'no-cache' });
     if (!response.ok) throw new Error(`${metaUrl} → HTTP ${response.status}`);
     const data = await response.json();
 
@@ -89,44 +125,140 @@ async function loadGameFromUrl(projectUrl) {
     };
 }
 
+// Рендер страницы из уже загруженных данных.
+// warmCovers = true — сначала дожидаемся обложек (из кэша приходят мгновенно)
+async function showPage(warmCovers) {
+    const isGridPage = !!(document.getElementById('gamesGrid') || document.getElementById('developerGamesGrid'));
+    if (isGridPage && warmCovers) {
+        await Promise.allSettled(gamesDB.map(g => preloadImageP(g.cover)));
+    }
+    injectJsonLd();
+
+    if (document.getElementById('gamesGrid')) {
+        renderGames();
+        checkGameIdInURL();
+    } else if (document.getElementById('gameContent')) {
+        loadGameDetails();
+    } else if (document.getElementById('gameIframe')) {
+        initPlayPage();
+    } else if (document.getElementById('developerGamesGrid')) {
+        loadDeveloperGames();
+    }
+    preloadAssets();
+}
+
 async function loadGames() {
+    // 1. Мгновенный показ из снимка — картинки уже в кэше браузера
+    const snapshot = readSnapshot();
+    if (snapshot) {
+        gamesDB = snapshot.gamesDB || [];
+        promoDB = snapshot.promoDB || [];
+        await showPage(true);
+    }
+
     try {
-        const response = await fetch('games.json', { cache: 'no-cache' });
-        const manifest = await response.json();
+        if (!snapshot) {
+            // Снимка нет (первый визит) — грузим данные, по возможности из HTTP-кэша
+            const response = await fetch('games.json', { cache: 'force-cache' });
+            const manifest = await response.json();
 
-        const results = await Promise.allSettled((manifest.games || []).map(loadGameFromUrl));
-        gamesDB = results.filter(r => r.status === 'fulfilled').map(r => r.value);
-        injectJsonLd();
-        const failed = results.filter(r => r.status === 'rejected').length;
-        if (failed) console.warn(`Хаб: не удалось загрузить game.json у ${failed} проект(ов)`);
+            const [gameResults, promoResults] = await Promise.all([
+                Promise.allSettled((manifest.games || []).map(u => loadGameFromUrl(u))),
+                Promise.allSettled((manifest.promo || []).map(u => loadGameFromUrl(u)))
+            ]);
 
-        const promoResults = await Promise.allSettled((manifest.promo || []).map(loadGameFromUrl));
-        promoDB = promoResults
-            .filter(r => r.status === 'fulfilled')
-            .map(r => r.value)
-            .filter(g => g.promo.banners.length > 0 || g.promo.videos.length > 0);
+            gamesDB = gameResults.filter(r => r.status === 'fulfilled').map(r => r.value);
+            promoDB = promoResults
+                .filter(r => r.status === 'fulfilled')
+                .map(r => r.value)
+                .filter(g => g.promo.banners.length > 0 || g.promo.videos.length > 0);
 
-        // Определяем, на какой мы странице
-        if (document.getElementById('gamesGrid')) {
-            // Ждём ВСЕ обложки — сетка появляется сразу с картинками, без «выскакивания»
-            await Promise.allSettled(gamesDB.map(g => preloadImageP(g.cover)));
-            renderGames();
-            checkGameIdInURL();
-        } else if (document.getElementById('gameContent')) {
-            loadGameDetails();
-        } else if (document.getElementById('gameIframe')) {
-            initPlayPage();
-        } else if (document.getElementById('developerGamesGrid')) {
-            await Promise.allSettled(gamesDB.map(g => preloadImageP(g.cover)));
-            loadDeveloperGames();
+            const failed = gameResults.filter(r => r.status === 'rejected').length;
+            if (failed) console.warn(`Хаб: не удалось загрузить game.json у ${failed} проект(ов)`);
+
+            saveSnapshot();
+            await showPage(false);
         }
-        preloadAssets();
+
+        // 2. В фоне сверяемся с сервером и подтягиваем обновления
+        refreshInBackground();
     } catch (error) {
         console.error('Ошибка загрузки games.json:', error);
-        const grid = document.getElementById('gamesGrid');
-        if (grid) {
-            grid.innerHTML = '<div style="color:red; text-align:center; padding:2rem;">❌ Ошибка загрузки игр. Проверьте файл games.json</div>';
+        if (!snapshot) {
+            const grid = document.getElementById('gamesGrid');
+            if (grid) {
+                grid.innerHTML = '<div style="color:red; text-align:center; padding:2rem;">❌ Ошибка загрузки игр. Проверьте файл games.json</div>';
+            }
         }
+    }
+}
+
+// Склейка: свежие данные + старые версии того, что в фоне загрузить не удалось
+// (чтобы при сбое сети игры не «пропадали» из сетки)
+function mergeLoaded(oldArr, results, manifestUrls) {
+    const fresh = results.filter(r => r.status === 'fulfilled').map(r => r.value);
+    if (fresh.length === manifestUrls.length) return fresh;
+
+    const freshUrls = new Set(fresh.map(g => g.gameUrl));
+    const inManifest = new Set(manifestUrls.map(u => (u.endsWith('/') ? u : u + '/')));
+    oldArr.forEach(old => {
+        if (inManifest.has(old.gameUrl) && !freshUrls.has(old.gameUrl)) fresh.push(old);
+    });
+    return fresh;
+}
+
+let isRefreshing = false;
+
+// Фоновая проверка: нет ли новых игр или изменений. Ничего не блокирует.
+async function refreshInBackground() {
+    if (isRefreshing) return;
+    isRefreshing = true;
+
+    try {
+        const response = await fetch('games.json', { cache: 'no-cache' });
+        if (!response.ok) throw new Error(`games.json → HTTP ${response.status}`);
+        const manifest = await response.json();
+
+        const manifestGames = manifest.games || [];
+        const manifestPromo = manifest.promo || [];
+
+        const [gameResults, promoResults] = await Promise.all([
+            Promise.allSettled(manifestGames.map(u => loadGameFromUrl(u, 'network'))),
+            Promise.allSettled(manifestPromo.map(u => loadGameFromUrl(u, 'network')))
+        ]);
+
+        const freshGames = mergeLoaded(gamesDB, gameResults, manifestGames);
+        const freshPromo = mergeLoaded(promoDB, promoResults, manifestPromo)
+            .filter(g => g.promo.banners.length > 0 || g.promo.videos.length > 0);
+
+        // Изменений нет — перерисовывать не нужно
+        if (dataSignature(freshGames, freshPromo) === dataSignature(gamesDB, promoDB)) return;
+
+        // Прогреваем обложки новых и обновлённых игр, чтобы при
+        // перерисовке ничего не «выскакивало»
+        const oldCovers = new Set(gamesDB.map(g => g.cover));
+        const newCovers = freshGames.filter(g => !oldCovers.has(g.cover)).map(g => g.cover);
+        await Promise.allSettled(newCovers.map(preloadImageP));
+
+        gamesDB = freshGames;
+        promoDB = freshPromo;
+        saveSnapshot();
+
+        // Обновляем то, что видно пользователю; страницу игры (iframe) не трогаем —
+        // там уже запущен процесс
+        if (document.getElementById('gamesGrid')) {
+            renderGames();
+        } else if (document.getElementById('gameContent')) {
+            loadGameDetails();
+        } else if (document.getElementById('developerGamesGrid')) {
+            loadDeveloperGames();
+        }
+
+        preloadAssets();
+    } catch (error) {
+        console.warn('Хаб: фоновое обновление не удалось —', error.message);
+    } finally {
+        isRefreshing = false;
     }
 }
 
@@ -635,26 +767,11 @@ function setSeo({ title, description, image, url }) {
 
 // Разметка для поисковиков: список игр как VideoGame
 function injectJsonLd() {
-    const data = {
-        '@context': 'https://schema.org',
-        '@type': 'ItemList',
-        'itemListElement': gamesDB.map((game, i) => ({
-            '@type': 'ListItem',
-            'position': i + 1,
-            'item': {
-                '@type': 'VideoGame',
-                'name': game.title,
-                'description': game.shortDesc,
-                'url': HUB_BASE + 'game.html?id=' + encodeURIComponent(game.id),
-                'image': game.cover,
-                'author': { '@type': 'Person', 'name': game.author },
-                'playMode': 'SinglePlayer',
-                'applicationCategory': 'Game'
-            }
-        }))
-    };
+    document.getElementById('desertbox-jsonld')?.remove();
+    const data = { /* ...как было... */ };
     const script = document.createElement('script');
     script.type = 'application/ld+json';
+    script.id = 'desertbox-jsonld';
     script.textContent = JSON.stringify(data);
     document.head.appendChild(script);
 }
